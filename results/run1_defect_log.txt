@@ -35,3 +35,14 @@
   [Observation:search_academic_regulations] [Стор. 25 | схожість 0.64]: . Оцінювання результатів навчання здійснюється особою, яка не має конфлікту інтересів. ...
 httpx.HTTPStatusError: Client error '429 Too Many Requests' for url 'https://api.groq.com/openai/v1/chat/completions'
 (клієнт groq автоматично повторював запит; виконання перервано вручну — KeyboardInterrupt)
+
+# Прогін 2 (після обмежувача ітерацій і k = 5): сценарій 1 — коректно (стор. 26 і 39); сценарій 2 —
+# помилка Groq 400 tool_use_failed («Failed to parse tool call arguments as JSON») на третьому кроці;
+# сценарій 3 (openai/gpt-oss-20b) — порожня відповідь: усі 1024 вихідні токени витрачено на внутрішні
+# міркування моделі (max_tokens = 1024). Прогін перервано, внесено виправлення (див. нижче).
+  2. Multi-Step + HITL: [Action] search(«кількість спроб перескладання іспиту комісії допускається») 1098/455
+     [Action] search(«допускається не більше спроб перескладання іспиту») 2236/89
+     [ERROR] BadRequestError 400 tool_use_failed: Failed to parse tool call arguments as JSON
+  3. SLM: [Final Answer] «» (tokens in/out: 1065/1024) — порожньо
+Виправлення: (1) повтор кроку LLM при tool_use_failed / 429 з експоненційною паузою (відновлення з
+checkpoint через graph.stream(None)); (2) reasoning_effort = "low" і max_tokens = 2048 для моделей gpt-oss.

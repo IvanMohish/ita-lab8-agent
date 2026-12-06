@@ -217,7 +217,12 @@ SYSTEM_PROMPT = (
 
 # ==================== ІНІЦІАЛІЗАЦІЯ ГРАФА LANGGRAPH ====================
 def build_agent_graph(groq_api_key: str, model_name: str = "llama-3.3-70b-versatile"):
-    llm = ChatGroq(model=model_name, api_key=groq_api_key, temperature=0.0, max_tokens=1024)
+    extra = {}
+    if model_name.startswith("openai/gpt-oss"):
+        # gpt-oss — reasoning-моделі: внутрішні міркування теж є вихідними токенами; без обмеження
+        # gpt-oss-20b витрачав увесь ліміт на міркування і повертав порожню відповідь
+        extra["reasoning_effort"] = "low"
+    llm = ChatGroq(model=model_name, api_key=groq_api_key, temperature=0.0, max_tokens=2048, **extra)
     memory = MemorySaver()
     # Граф ReAct: вузол 'agent' (LLM) <-> вузол 'tools'; перед 'tools' — точка переривання (HITL)
     graph = create_react_agent(
@@ -261,9 +266,24 @@ def run_graph_until_interrupt_or_end(graph, input_data, cfg, on_event=None):
     """Виконує граф, автоматично пропускаючи безпечні інструменти,
     але зупиняючись перед критичним записом у реєстр (HITL). Повертає (snapshot, paused)."""
     def _stream(inp):
-        for ev in graph.stream(inp, cfg, stream_mode="values"):
-            if on_event:
-                on_event(ev)
+        # Retry для кроку LLM: Groq повертає 400 tool_use_failed, коли модель згенерувала невалідний
+        # JSON аргументів, або 429 при вичерпанні ліміту TPM. Повтор відновлює граф з останнього
+        # checkpoint (graph.stream(None)) з експоненційною паузою t_k = 2 * 2^k с.
+        for attempt in range(3):
+            try:
+                for ev in graph.stream(inp, cfg, stream_mode="values"):
+                    if on_event:
+                        on_event(ev)
+                return
+            except Exception as exc:
+                msg = str(exc)
+                if attempt < 2 and ("tool_use_failed" in msg or "429" in msg or "rate_limit" in msg):
+                    delay = 2 * 2 ** attempt
+                    _log(f"[LLM-RETRY] спроба {attempt + 1}: {type(exc).__name__}: {msg[:90]}; повтор через {delay} с")
+                    time.sleep(delay)
+                    inp = None
+                    continue
+                raise
 
     _stream(input_data)
     limit_hits = 0
