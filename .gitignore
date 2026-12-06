@@ -1,0 +1,8 @@
+.env
+venv/
+.venv/
+__pycache__/
+chroma_db_storage/
+.idea/
+.vscode/
+requests_registry.json.bak
