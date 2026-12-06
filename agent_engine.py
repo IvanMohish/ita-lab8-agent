@@ -74,11 +74,12 @@ def _vector_db():
 def search_academic_regulations(query: str) -> str:
     """Виконує семантичний пошук у нормативних документах університету (ChromaDB).
     Використовуй для будь-яких питань про правила, норми, терміни, перескладання,
-    академічну заборгованість, відрахування. Аргумент query — коротке пошукове речення українською.
-    Повертає до 3 фрагментів із номерами сторінок [Стор. N]."""
+    академічну заборгованість, відрахування. Аргумент query — повне речення українською, близьке
+    до формулювання нормативного тексту (наприклад: «повторне складання екзаменів допускається не більше
+    ... разів: викладачеві, комісії»). Повертає до 5 фрагментів (схожість >= 0.50) з номерами сторінок [Стор. N]."""
     if not os.path.exists(CHROMA_PERSIST_DIR):
         return "Помилка: сховище ChromaDB не знайдено."
-    docs = _vector_db().similarity_search_with_score(query, k=3)
+    docs = _vector_db().similarity_search_with_score(query, k=5)
     results = [
         f"[Стор. {d.metadata.get('page', 0) + 1} | схожість {1.0 - dist:.2f}]: {d.page_content.strip()}"
         for d, dist in docs
@@ -205,7 +206,8 @@ SYSTEM_PROMPT = (
     "без прямого прохання цей інструмент не викликай.\n"
     "5. Перед кожним викликом інструменту коротко (одним реченням) поясни, навіщо потрібен цей крок.\n"
     "6. Не повторюй однаковий виклик інструменту з тими самими аргументами; роби не більше 5 викликів "
-    "інструментів на одне завдання.\n"
+    "інструментів на одне завдання. Якщо два різні пошуки не дали потрібної норми — більше не шукай, "
+    "а чесно вкажи у відповіді, що норму не знайдено, і продовжуй інші кроки завдання.\n"
     "7. Якщо запит не стосується університету, його нормативних документів, курсів валют для навчальних "
     f"розрахунків або обчислень — НЕ викликай інструменти і поверни: '{REFUSAL_OUT_OF_SCOPE}'\n"
     "8. Якщо в знайдених фрагментах немає відповіді — так і скажи, не вигадуй норм.\n"
@@ -228,19 +230,59 @@ def build_agent_graph(groq_api_key: str, model_name: str = "llama-3.3-70b-versat
     return graph
 
 
-def run_graph_until_interrupt_or_end(graph, input_data, cfg):
+# Ліміт ітерацій ReAct (Max_Iterations <= 5). recursion_limit = 12 діє лише в межах ОДНОГО виклику
+# graph.stream(); після кожного переривання interrupt_before=["tools"] граф відновлюється новим викликом,
+# і лічильник кроків починається спочатку. Тому кількість викликів інструментів контролюється окремо.
+MAX_TOOL_CALLS = 5
+LIMIT_MESSAGE = ("Ліміт викликів інструментів (Max_Iterations = 5) вичерпано. Інструмент НЕ виконано. "
+                 "Сформуй фінальну відповідь лише з уже отриманих даних і чесно вкажи, чого знайти не вдалося.")
+
+
+def count_tool_calls(messages):
+    from langchain_core.messages import AIMessage
+    return sum(len(m.tool_calls or []) for m in messages if isinstance(m, AIMessage))
+
+
+def enforce_iteration_limit(graph, cfg) -> bool:
+    """Якщо наступні виклики перевищать ліміт — замість виконання інструментів у стан графа
+    записуються відмови (ToolMessage), і LLM отримує останній шанс дати відповідь без інструментів."""
+    from langchain_core.messages import ToolMessage
+    snapshot = graph.get_state(cfg)
+    msgs = snapshot.values.get("messages", [])
+    if count_tool_calls(msgs) <= MAX_TOOL_CALLS:
+        return False
+    pending = msgs[-1].tool_calls or []
+    graph.update_state(cfg, {"messages": [ToolMessage(content=LIMIT_MESSAGE, tool_call_id=tc["id"], name=tc["name"])
+                                          for tc in pending]}, as_node="tools")
+    return True
+
+
+def run_graph_until_interrupt_or_end(graph, input_data, cfg, on_event=None):
     """Виконує граф, автоматично пропускаючи безпечні інструменти,
     але зупиняючись перед критичним записом у реєстр (HITL). Повертає (snapshot, paused)."""
-    list(graph.stream(input_data, cfg, stream_mode="values"))
+    def _stream(inp):
+        for ev in graph.stream(inp, cfg, stream_mode="values"):
+            if on_event:
+                on_event(ev)
+
+    _stream(input_data)
+    limit_hits = 0
     while True:
         snapshot = graph.get_state(cfg)
         if not snapshot.next:
             return snapshot, False                      # граф дійшов до END
+        if enforce_iteration_limit(graph, cfg):         # захисний контур від зациклення
+            limit_hits += 1
+            _log(f"[LIMIT] перевищено {MAX_TOOL_CALLS} викликів інструментів — виклик скасовано")
+            if limit_hits > 1:
+                return graph.get_state(cfg), False      # модель ігнорує ліміт — жорстка зупинка
+            _stream(None)
+            continue
         last_msg = snapshot.values["messages"][-1]
         calls = getattr(last_msg, "tool_calls", None) or []
         if any(tc["name"] == "register_official_request" for tc in calls):
             return snapshot, True                       # зупинка для підтвердження людиною
-        list(graph.stream(None, cfg, stream_mode="values"))  # безпечні інструменти — автоматично
+        _stream(None)                                   # безпечні інструменти — автоматично
 
 
 def usage_summary(messages, model_name: str):

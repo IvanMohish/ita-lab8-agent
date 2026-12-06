@@ -77,22 +77,23 @@ def run(name, model, query, key):
     seen, hitl, status = 0, "—", "OK"
     t0 = time.time()
     try:
-        inp = {"messages": [HumanMessage(content=query)]}
-        while True:
-            for ev in graph.stream(inp, cfg, stream_mode="values"):   # потокові події графа
-                seen = print_new(ev["messages"], seen)
-            inp = None
-            snap = graph.get_state(cfg)
-            if not snap.next:
-                break
-            calls = snap.values["messages"][-1].tool_calls
-            if any(tc["name"] == "register_official_request" for tc in calls):
-                tc = next(c for c in calls if c["name"] == "register_official_request")
-                print(f"  [HITL] ГРАФ ЗУПИНЕНО перед вузлом {snap.next}: потрібне підтвердження запису в реєстр")
-                print(f"  [HITL] аргументи: {json.dumps(tc['args'], ensure_ascii=False)}")
-                print("  [HITL] оператор: ПІДТВЕРДЖЕНО (у вебінтерфейсі — кнопка «Підтвердити запис»)")
-                hitl = "пауза → підтверджено"
-            # безпечні інструменти виконуються автоматично, критичний — після підтвердження
+        state = {"seen": 0, "hitl_shown": False}
+
+        def on_event(ev):
+            state["seen"] = print_new(ev["messages"], state["seen"])
+
+        snap, paused = eng.run_graph_until_interrupt_or_end(
+            graph, {"messages": [HumanMessage(content=query)]}, cfg, on_event)
+        while paused:
+            tc = next(c for c in snap.values["messages"][-1].tool_calls if c["name"] == "register_official_request")
+            print(f"  [HITL] ГРАФ ЗУПИНЕНО перед вузлом {snap.next}: потрібне підтвердження запису в реєстр")
+            print(f"  [HITL] аргументи: {json.dumps(tc['args'], ensure_ascii=False)}")
+            print("  [HITL] оператор: ПІДТВЕРДЖЕНО (у вебінтерфейсі — кнопка «Підтвердити запис»)")
+            hitl = "пауза → підтверджено"
+            snap, paused = eng.run_graph_until_interrupt_or_end(graph, None, cfg, on_event)
+        if any(e.startswith(("[LIMIT]",)) or "[LIMIT]" in e for e in eng.TOOL_EVENTS):
+            status = "зупинено лімітом ітерацій"
+            print("  [LIMIT] спрацював захисний ліміт викликів інструментів")
     except Exception as exc:
         status = f"ПОМИЛКА: {type(exc).__name__}: {str(exc)[:150]}"
         print(f"  [ERROR] {status}")
@@ -129,7 +130,7 @@ if __name__ == "__main__":
     rows = []
     for i, (name, model, query) in enumerate(SCENARIOS):
         if i:
-            time.sleep(20)  # пауза між сценаріями — ліміти TPM безкоштовного тарифу Groq
+            time.sleep(45)  # пауза між сценаріями — ліміти TPM безкоштовного тарифу Groq
         rows.append(run(name, model, query, key))
     json.dump(rows, open("results/traces.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     df = pd.DataFrame([{k: v for k, v in r.items() if not k.startswith("_")} for r in rows])
