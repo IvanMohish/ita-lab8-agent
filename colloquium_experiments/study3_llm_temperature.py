@@ -1,6 +1,6 @@
 # %% [markdown]
 # # Дослідження 3 (ЛР6). Екстракція у схему Pydantic при T = 1.0 і T = 0.0
-# Усе, крім температури, — як у ЛР6: та сама схема `ExtractedWaybill`, system prompt + few-shot, `response_format=json_object`,
+# 5 запусків на кожну температуру. Усе, крім температури, — як у ЛР6: та сама схема `ExtractedWaybill`, system prompt + few-shot, `response_format=json_object`,
 # модель Groq `qwen/qwen3.8-27b`, вхід — OCR накладної N = 3 (ЛР4) + сутності BERT (ЛР5).
 
 # %%
@@ -29,43 +29,61 @@ messages = [{"role": "system", "content": L.system_prompt},
                 f"=== ДЖЕРЕЛО 1: Сирий текст з Лабораторної № 4 (OCR) ===\n{ocr_text}\n\n"
                 f"=== ДЖЕРЕЛО 2: Сутності BERT з Лабораторної № 5 ===\n{json.dumps(bert, ensure_ascii=False)}")}]
 
+def call(T):
+    """Той самий запит, що й ask() у ЛР6, але повертає ще finish_reason і кількість вихідних токенів."""
+    kw = dict(model=L.MODEL, temperature=T, messages=messages, max_tokens=1000,
+              response_format={"type": "json_object"}, reasoning_effort="none")
+    for attempt in range(8):
+        try:
+            r = L.client_groq.chat.completions.create(**kw)
+            return r.choices[0].message.content, r.choices[0].finish_reason, r.usage.completion_tokens
+        except Exception as e:
+            if "rate_limit" in str(e) and attempt < 7:
+                time.sleep(30); continue
+            raise
+
 def run(T):
     """Один виклик: сирий рядок → json.loads → Pydantic → точність полів відносно еталона TRUTH."""
     try:
-        raw = L.ask(messages, temperature=T, json_mode=True)
-    except Exception as e:                                     # Groq сам відхиляє невалідний JSON (400)
-        return {"T": T, "stage": "API", "error": str(e)[:160], "raw": None}
-    try:
-        json.loads(raw)
-    except Exception as e:
-        return {"T": T, "stage": "json.loads", "error": f"{type(e).__name__}: {e}"[:160], "raw": raw}
+        raw, fin, ntok = call(T)
+    except Exception as e:                       # Groq відхиляє відповідь, яка не розбирається як JSON (400)
+        fg = (getattr(e, "body", None) or {}).get("error", {}).get("failed_generation", "") or ""
+        try:
+            json.loads(fg); why = "?"
+        except Exception as je:
+            why = f"{type(je).__name__}: {str(je)[:60]}"
+        return {"T": T, "stage": "API 400", "error": f"json_validate_failed; failed_generation {len(fg)} симв., {why}",
+                "raw": None, "failed_generation": fg}
     try:
         d = L.ExtractedWaybill.model_validate_json(raw)
     except Exception as e:
-        return {"T": T, "stage": "Pydantic", "error": str(e).splitlines()[0][:160], "raw": raw}
+        return {"T": T, "stage": "Pydantic", "error": str(e).splitlines()[0][:120], "raw": raw, "tokens": ntok}
     pred = d.model_dump()
     sc = {k: L.score(pred.get(k), v) for k, v in L.TRUTH.items()}
-    return {"T": T, "stage": "OK", "raw": raw, "data": pred, "fields": sc,
+    return {"T": T, "stage": "OK", "raw": raw, "data": pred, "fields": sc, "tokens": ntok, "finish": fin,
             "acc": sum(sc.values()) / len(sc), "valid": L.validate(d)["is_valid"]}
 
-runs = [run(1.0) for _ in range(3)] + [run(0.0) for _ in range(2)]
+N_RUNS = 5
+runs = [run(1.0) for _ in range(N_RUNS)] + [run(0.0) for _ in range(N_RUNS)]
 
-print(f"Модель: {L.MODEL} | поля еталона: {len(L.TRUTH)}\n")
-print(f"{'#':<3}{'T':<5}{'етап':<12}{'точність полів':<20}{'validate()':<11}помилка")
+print(f"Модель: {L.MODEL} | поля еталона: {len(L.TRUTH)} | запусків на кожну T: {N_RUNS}\n")
+print(f"{'#':<3}{'T':<5}{'етап':<9}{'токенів':>8}  {'точність полів':<18}{'validate':<9}помилка")
 for i, r in enumerate(runs, 1):
-    acc = f"{sum(r['fields'].values()):.1f}/{len(r['fields'])} = {r['acc']:.1%}" if r["stage"] == "OK" else "—"
-    print(f"{i:<3}{r['T']:<5}{r['stage']:<12}{acc:<20}{str(r.get('valid', '—')):<11}{r.get('error', '')}")
+    acc = f"{sum(r['fields'].values()):.1f}/14 = {r['acc']:.1%}" if r["stage"] == "OK" else "—"
+    print(f"{i:<3}{r['T']:<5}{r['stage']:<9}{str(r.get('tokens', '—')):>8}  {acc:<18}{str(r.get('valid', '—')):<9}{r.get('error', '')}")
+for T in (1.0, 0.0):
+    rs = [r for r in runs if r["T"] == T]; ok_ = [r for r in rs if r["stage"] == "OK"]
+    print(f"T = {T}: валідний JSON + Pydantic {len(ok_)}/{len(rs)}; середня точність успішних "
+          f"{(sum(r['acc'] for r in ok_) / len(ok_)) if ok_ else 0:.1%}; різних JSON серед успішних: {len({r['raw'] for r in ok_})}")
 
 # %%
 # Поля, значення яких відрізняються між запусками (нестабільність) і від еталона
 ok = [r for r in runs if r["stage"] == "OK"]
-print(f"{'поле':<16}{'еталон':<24}" + "".join(f"T={r['T']} #{i + 1:<6}" for i, r in enumerate(runs) if r["stage"] == "OK"))
+print(f"{'поле':<15}{'еталон':<17}" + "".join(f"T={r['T']}#{i + 1:<5}" for i, r in enumerate(runs) if r["stage"] == "OK"))
 for k, v in L.TRUTH.items():
     vals = [r["data"].get(k) for r in ok]
     if len({json.dumps(x, ensure_ascii=False) for x in vals}) > 1 or any(r["fields"][k] < 1 for r in ok):
-        print(f"{k:<16}{str(v)[:22]:<24}" + "".join(f"{str(x)[:12]:<13}" for x in vals))
-print("\nT = 0.0: два запуски дали ідентичний JSON:", runs[3]["raw"] == runs[4]["raw"])
-print("T = 1.0: різних відповідей серед 3 запусків:", len({r["raw"] for r in runs[:3]}))
+        print(f"{k:<15}{str(v)[:16]:<17}" + "".join(f"{str(x)[:9]:<10}" for x in vals))
 
 # %%
 # Softmax із температурою: p_i = exp(z_i / T) / Σ_j exp(z_j / T)

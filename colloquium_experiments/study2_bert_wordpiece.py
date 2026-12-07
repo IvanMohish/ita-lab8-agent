@@ -37,6 +37,7 @@ def run_ner(pipe, text, max_chars=350):
     flush()
     return ents
 
+# %%
 sim = lambda a, b: difflib.SequenceMatcher(None, a.casefold(), b.casefold()).ratio()
 rows = []
 for key, fn in FILES.items():
@@ -51,18 +52,21 @@ for key, fn in FILES.items():
                  "tokens": tok.tokenize(line)})
 
 clean_score = rows[0]["score"]
-print(f"Сутність-фокус: «{FOCUS}» (PER, відправник) | модель: {MODEL}\n")
-print(f"{'файл':<29}{'рядок OCR':<24}{'сутність':<24}{'клас':<6}{'score':>7}{'ΔScore':>9}  Class Drift")
+print(f"Сутність-фокус: «{FOCUS}» (PER, відправник) | модель: {MODEL}")
+print("Файли:", ", ".join(f"{k} = {v}" for k, v in FILES.items()), "\n")
+print(f"{'текст':<14}{'рядок OCR':<22}{'сутність NER':<22}{'клас':<5}{'score':>6}{'ΔScore':>8}  Drift")
 for r in rows:
     d = "—" if r["score"] is None else f"{r['score'] - clean_score:+.3f}"
     drift = "—" if r["class"] is None else ("так" if r["class"] != rows[0]["class"] else "ні")
     r["delta"] = None if r["score"] is None else round(r["score"] - clean_score, 4)
-    print(f"{r['file']:<29}{r['ocr_line'][:22]:<24}{str(r['entity'])[:22]:<24}{str(r['class']):<6}"
-          f"{(r['score'] or 0):>7.3f}{d:>9}  {drift}")
-    if r["score"] is not None and r is not rows[0]:
-        print(f"{'':<29}ΔScore = score_noisy − score_clean = {r['score']:.3f} − {clean_score:.3f} = {r['delta']:+.3f}")
-    if r["score"] is None:
-        print(f"{'':<29}сутність втрачено → у формулі PR вона рахується як 0 (E_clean ∩ E_noisy = ∅)")
+    sc = "—" if r["score"] is None else f"{r['score']:.3f}"
+    print(f"{r['key']:<14}{r['ocr_line'][:20]:<22}{str(r['entity'] or '— (втрачено)')[:20]:<22}{str(r['class'] or '—'):<5}"
+          f"{sc:>6}{d:>8}  {drift}")
+for r in rows[1:]:
+    if r["score"] is not None:
+        print(f"{r['key']}: ΔScore = score_noisy − score_clean = {r['score']:.3f} − {clean_score:.3f} = {r['delta']:+.3f}")
+    else:
+        print(f"{r['key']}: сутність втрачено → у PR рахується як 0 (E_clean ∩ E_noisy = ∅); сутностей у тексті: {r['n_entities']}")
 
 # %%
 # WordPiece: розбиття рядка на сабтокени (## — продовження слова)
