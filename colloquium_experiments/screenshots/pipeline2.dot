@@ -1,0 +1,52 @@
+digraph P {
+  graph [rankdir=TB, fontname="DejaVu Sans", fontsize=11, nodesep=0.35, ranksep=0.5, pad=0.15, newrank=true, splines=spline];
+  node  [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=10, fillcolor="#EEF3FA", color="#3B5B8C", penwidth=1.2, margin="0.10,0.06"];
+  edge  [fontname="DejaVu Sans", fontsize=8.5, color="#3B5B8C", fontcolor="#1F3354", arrowsize=0.7];
+
+  subgraph cluster_orch { label="ЛР1–2  Оркестрація та API"; style="rounded,dashed"; color="#7A8BA8"; fontsize=10;
+    bpmn  [label="BPMN 2.0-модель\n(To-Be, Camunda)"];
+    trig  [label="n8n Trigger\n(Schedule / Form)"];
+    api   [label="HTTP Request\nREST API → IF ok?"];
+  }
+  subgraph cluster_ui { label="ЛР3  SPA без API"; style="rounded,dashed"; color="#7A8BA8"; fontsize=10;
+    pw    [label="Playwright\nauto-waiting +\npage.on(\"response\")"];
+  }
+  subgraph cluster_idp { label="ЛР4–5  OCR + класичний NLP"; style="rounded,dashed"; color="#7A8BA8"; fontsize=10;
+    cv    [label="OpenCV\nGray → нормалізація"];
+    ocr   [label="EasyOCR\nCRAFT + CRNN/CTC"];
+    ner   [label="Препроцесинг +\nRegEx + BERT NER"];
+  }
+  subgraph cluster_llm { label="ЛР6  LLM-екстракція"; style="rounded,dashed"; color="#7A8BA8"; fontsize=10;
+    llm   [label="Groq LLM, T = 0.0\njson_object + Few-Shot"];
+    pyd   [label="Pydantic\nExtractedWaybill"];
+    gate  [label="Confidence ≥ 0.4\nі валідація OK?", shape=diamond, style="filled", fillcolor="#FFF6DB", color="#9A7B1F", fontsize=9, margin="0.02,0.02"];
+  }
+  {rank=same; cv; ocr; ner;}
+  {rank=same; llm; pyd; gate;}
+  {rank=same; bpmn; trig;}
+  sheets [label="Google Sheets\n(рядок-запис)", fillcolor="#E3F2E6", color="#2E7D45"];
+
+  subgraph cluster_hitl { label="Human-in-the-Loop"; style="rounded,filled"; fillcolor="#FDECEC"; color="#B3261E"; fontcolor="#B3261E"; fontsize=10;
+    tg    [label="Telegram:\nкартка на перевірку", fillcolor="#FFFFFF", color="#B3261E"];
+    human [label="Оператор\nвиправляє / підтверджує", fillcolor="#FFFFFF", color="#B3261E"];
+  }
+  err [label="Error Workflow\n→ Telegram", fillcolor="#FFFFFF", color="#B3261E"];
+
+  bpmn -> trig [label="схема процесу"];
+  trig -> api  [label="cron / форма"];
+  trig -> pw   [label="запуск\nскрапера"];
+  trig -> cv   [label="фото\nнакладної JPEG"];
+  api  -> sheets [label="JSON (ip-api)"];
+  api  -> err  [label="HTTP ≠ 200", color="#B3261E", fontcolor="#B3261E", style=dashed];
+  pw   -> sheets [label="appliances.csv\n(XHR-JSON)"];
+  cv   -> ocr  [label="ndarray H×W"];
+  ocr  -> ner  [label="ocr_result.txt\n(conf > 0.3)"];
+  ner  -> llm  [label="ner_extracted.json\n+ сирий текст"];
+  llm  -> pyd  [label="рядок JSON"];
+  pyd  -> gate [label="об'єкт / Validation\nError"];
+  gate -> sheets [label="так", color="#2E7D45", fontcolor="#2E7D45"];
+  gate -> tg   [label="ні: conf < 0.4,\nValidationError,\nсума ≠ TOTAL", color="#B3261E", fontcolor="#B3261E", style=bold];
+  ocr  -> tg   [label="сер. conf < 0.4", color="#B3261E", fontcolor="#B3261E", style=dashed];
+  tg   -> human [color="#B3261E"];
+  human -> sheets [label="виправлений /\nпідтверджений запис", color="#B3261E", fontcolor="#B3261E"];
+}
