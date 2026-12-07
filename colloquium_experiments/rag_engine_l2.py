@@ -134,7 +134,7 @@ def init_vector_store(chunks, force_reload: bool = False):
     )
     print(f"[√] Базу збережено у '{CHROMA_PERSIST_DIR}' за {time.perf_counter() - t0:.1f} с.")
     print(f"[√] Записів у колекції: {vector_db._collection.count()}, "
-          f"метрика: {vector_db._collection.metadata.get('hnsw:space')}")
+          f"метрика: {(vector_db._collection.metadata or {}).get('hnsw:space', 'l2 (за замовчуванням Chroma)')}")
     return vector_db
 
 
