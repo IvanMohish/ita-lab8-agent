@@ -112,6 +112,45 @@ for T in (1.0, 1.0, 1.0, 0.0, 0.0, 0.0):
 json.dump(plain, open("results/study3_plain.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
 # %%
+# Контроль: та сама схема і промпт на моделі без ліміту 1000 вихідних токенів (Groq openai/gpt-oss-120b, max_tokens = 4000),
+# щоб відокремити вплив температури від обрізання відповіді (finish_reason = length)
+def call_oss(T):
+    kw = dict(model="openai/gpt-oss-120b", temperature=T, messages=messages, max_tokens=4000,
+              response_format={"type": "json_object"}, reasoning_effort="low")
+    for attempt in range(8):
+        try:
+            r = L.client_groq.chat.completions.create(**kw)
+            return r.choices[0].message.content or "", r.choices[0].finish_reason, r.usage.completion_tokens
+        except Exception as e:
+            if "rate_limit" in str(e) and attempt < 7:
+                time.sleep(30); continue
+            raise
+
+oss = []
+for T in [1.0] * 5 + [0.0] * 5:
+    rec = {"T": T}
+    try:
+        raw, fin, ntok = call_oss(T); rec.update(finish=fin, tokens=ntok, raw=raw)
+        d = L.ExtractedWaybill.model_validate_json(raw)
+        sc = {k: L.score(d.model_dump().get(k), v) for k, v in L.TRUTH.items()}
+        rec.update(stage="OK", fields=sc, acc=sum(sc.values()) / len(sc), data=d.model_dump())
+    except Exception as e:
+        rec.update(stage="помилка", error=str(e).splitlines()[0][:90])
+    oss.append(rec)
+print(f"{'#':<3}{'T':<5}{'етап':<9}{'finish':<8}{'токенів':>8}  точність полів")
+for i, r in enumerate(oss, 1):
+    acc = f"{sum(r['fields'].values()):.1f}/14 = {r['acc']:.1%}" if r["stage"] == "OK" else r.get("error", "")
+    print(f"{i:<3}{r['T']:<5}{r['stage']:<9}{str(r.get('finish', '—')):<8}{str(r.get('tokens', '—')):>8}  {acc}")
+for T in (1.0, 0.0):
+    ok_ = [r for r in oss if r["T"] == T and r["stage"] == "OK"]
+    accs = [r["acc"] for r in ok_]
+    vary = [k for k in L.TRUTH if len({json.dumps(r["data"].get(k), ensure_ascii=False) for r in ok_}) > 1]
+    print(f"T = {T}: валідних {len(ok_)}/5; точність min/сер./max = {min(accs, default=0):.1%} / "
+          f"{(sum(accs) / len(accs)) if accs else 0:.1%} / {max(accs, default=0):.1%}; різних JSON: {len({r['raw'] for r in ok_})}; "
+          f"поля, що змінюються між запусками: {vary}")
+json.dump(oss, open("results/study3_gpt_oss.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+# %%
 # Поля, значення яких відрізняються між запусками (нестабільність) і від еталона
 ok = [r for r in runs if r["stage"] == "OK"]
 print(f"{'поле':<15}{'еталон':<17}" + "".join(f"T={r['T']}#{i + 1:<5}" for i, r in enumerate(runs) if r["stage"] == "OK"))
