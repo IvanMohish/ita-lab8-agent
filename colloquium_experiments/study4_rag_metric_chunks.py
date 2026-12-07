@@ -116,3 +116,18 @@ for r in rows:
     print(f"{r['config']:<12}{r['N']:>5}{r['RR']:>7}{r['top1']:>7}{r['avg5']:>7}  {str(r['pages']):<19}{len(r['near_dup_pairs']):>4}{r['top1_tokens']:>14}")
 import json
 json.dump(rows, open("results/study4_rag.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+# %%
+# Варіант Б, деталізація: top-10 без дедуплікації — майже-дублікати і ранг чанка з відповіддю («талон №3», стор. 26)
+for name, size, ov in [("B 800/150", 800, 150), ("C 800/400", 800, 400), ("D 2000/200", 2000, 200)]:
+    chunks = RC.split_documents(raw_docs, size, ov)
+    db = RC.Chroma.from_documents(chunks, emb, collection_name=f"colq10_{size}_{ov}",
+                                  collection_metadata={"hnsw:space": "cosine"})
+    hits = db.similarity_search_with_score(Q_IN, k=10)
+    texts = [h.page_content for h, _ in hits]
+    dup = [(i + 1, j + 1, round(overlap(texts[i], texts[j]), 2)) for i in range(10) for j in range(i + 1, 10)
+           if overlap(texts[i], texts[j]) >= 0.25]
+    ans = [i + 1 for i, tx in enumerate(texts) if "талон" in tx]
+    print(f"{name}: чанків з «талон» у top-10 на позиціях {ans} (sim = {[round(1 - hits[i - 1][1], 3) for i in ans]}); "
+          f"пари-дублікати ≥ 25 %: {dup}")
+    db.delete_collection()
