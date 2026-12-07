@@ -113,11 +113,18 @@ st_proc = subprocess.Popen(["streamlit", "run", "app.py", "--server.port", "8501
 cf_proc = subprocess.Popen(["./cloudflared", "tunnel", "--url", "http://localhost:8501", "--no-autoupdate"],
                            stdout=open("cloudflared.log", "w"), stderr=subprocess.STDOUT)
 url = None
-for _ in range(60):
-    time.sleep(1)
-    m = re.search(r"https://[a-z0-9-]+\\.trycloudflare\\.com", open("cloudflared.log").read())
-    if m:
-        url = m.group(0); break
+for attempt in range(3):                      # quick tunnel інколи відповідає 429 — повтор з паузою
+    if attempt:
+        time.sleep(15)
+        cf_proc = subprocess.Popen(["./cloudflared", "tunnel", "--url", "http://localhost:8501", "--no-autoupdate"],
+                                   stdout=open("cloudflared.log", "w"), stderr=subprocess.STDOUT)
+    for _ in range(40):
+        time.sleep(1)
+        m = re.search(r"https://[a-z0-9-]+\\.trycloudflare\\.com", open("cloudflared.log").read())
+        if m:
+            url = m.group(0); break
+    if url:
+        break
 print(">>> Публічна адреса застосунку:", url)
 """)
 

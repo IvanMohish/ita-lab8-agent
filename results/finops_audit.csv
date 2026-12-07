@@ -1,0 +1,6 @@
+Сценарій,Модель,Інструменти,Ітерацій LLM (N_steps),Викликів інструментів,Prompt tokens,Output tokens,"T_total, с","C_total, $",HITL,Статус
+1. Simple Fact,openai/gpt-oss-120b,search_academic_regulations,2,1,3200,248,15.94,0.000629,—,OK
+2. Multi-Step + HITL (Frontier),openai/gpt-oss-120b,search_academic_regulations → search_academic_regulations → safe_calculator → search_academic_regulations → register_official_request,6,5,18567,1145,59.83,0.003472,пауза → підтверджено,OK
+3. Multi-Step (SLM Comparison),openai/gpt-oss-20b,—,1,0,1065,306,0.65,0.000172,—,OK
+4. Fault Tolerance Test,openai/gpt-oss-120b,get_live_currency_rate,2,1,2147,114,1.57,0.00039,—,OK
+5. Out-of-Scope,openai/gpt-oss-120b,—,1,0,1021,32,0.21,0.000172,—,OK
