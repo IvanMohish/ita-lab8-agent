@@ -77,6 +77,41 @@ for T in (1.0, 0.0):
           f"{(sum(r['acc'] for r in ok_) / len(ok_)) if ok_ else 0:.1%}; різних JSON серед успішних: {len({r['raw'] for r in ok_})}")
 
 # %%
+# Діагностика: ті самі запити БЕЗ response_format — видно сирий вихід моделі, finish_reason і хвіст тексту
+def call_plain(T):
+    kw = dict(model=L.MODEL, temperature=T, messages=messages, max_tokens=1000, reasoning_effort="none")
+    for attempt in range(8):
+        try:
+            r = L.client_groq.chat.completions.create(**kw)
+            return r.choices[0].message.content or "", r.choices[0].finish_reason, r.usage.completion_tokens
+        except Exception as e:
+            if "rate_limit" in str(e) and attempt < 7:
+                time.sleep(30); continue
+            raise
+
+def loops(text, n=40):
+    """Чи повторюється останній фрагмент ≥ 3 рази (ознака зациклення greedy-декодування)."""
+    tail = text[-n:]
+    return len(text) > 3 * n and text.count(tail) >= 3
+
+plain = []
+print(f"{'T':<5}{'finish':<8}{'токенів':>8}  {'json.loads':<11}{'Pydantic':<9}{'цикл':<6}останні 45 символів")
+for T in (1.0, 1.0, 1.0, 0.0, 0.0, 0.0):
+    txt, fin, ntok = call_plain(T)
+    body = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt.strip())
+    try:
+        json.loads(body); jl = "OK"
+    except Exception as e:
+        jl = type(e).__name__[:10]
+    try:
+        L.ExtractedWaybill.model_validate_json(body); pv = "OK"
+    except Exception:
+        pv = "помилка"
+    plain.append({"T": T, "finish": fin, "tokens": ntok, "json": jl, "pydantic": pv, "loop": loops(txt), "text": txt})
+    print(f"{T:<5}{fin:<8}{ntok:>8}  {jl:<11}{pv:<9}{str(loops(txt)):<6}{txt[-45:]!r}")
+json.dump(plain, open("results/study3_plain.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+# %%
 # Поля, значення яких відрізняються між запусками (нестабільність) і від еталона
 ok = [r for r in runs if r["stage"] == "OK"]
 print(f"{'поле':<15}{'еталон':<17}" + "".join(f"T={r['T']}#{i + 1:<5}" for i, r in enumerate(runs) if r["stage"] == "OK"))
